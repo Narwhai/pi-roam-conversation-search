@@ -1,0 +1,737 @@
+diff --git a/plugins/coding/contract.web.ts b/plugins/coding/contract.web.ts
+index 6bfc9c1..4c76b22 100644
+--- a/plugins/coding/contract.web.ts
++++ b/plugins/coding/contract.web.ts
+@@ -15,7 +15,7 @@ import type {
+ 	WorkspaceId,
+ } from "@earendil-works/pi-roam/v1";
+ import { type Links, type PreHold, plugin, type Target } from "@earendil-works/pi-roam/v1/web";
+-import type { ComponentType } from "react";
++import type { ComponentType, ReactNode } from "react";
+ import { codingPlugin } from "./plugin.ts";
+ import type { RailFootModel } from "./rail-foot.tsx";
+ import type { RailModel } from "./rail-model.ts";
+@@ -256,9 +256,11 @@ export const CodingScreenTitle = codingWeb.component<CodingScreenTitleProps>("sc
+  * "+" for side entries and unopened things), over the area's tabs (`SessionTabs`, the same model
+  * `useSessionTabs` gives anywhere in the area). A replacement may draw nothing here and the tabs elsewhere: Back from
+  * any view returns to the transcript. The built-in tab is an Elanor `Tabs.Tab`: the area holds the strip in
+- * `Tabs.Root`, its value the shown pane.
++ * `Tabs.Root`, its value the shown pane. `actions` are controls for that pane, placed next to the strip’s add button.
+  */
+-export const SessionStripView = codingWeb.component<{ readonly tabs: SessionTabs }>("session-strip-view");
++export const SessionStripView = codingWeb.component<{ readonly tabs: SessionTabs; readonly actions?: ReactNode }>(
++	"session-strip-view",
++);
+ 
+ /**
+  * Who is in a session, the chip above its composer (`session-here.tsx`): the others here, how many have access, or,
+diff --git a/plugins/coding/session-area.tsx b/plugins/coding/session-area.tsx
+index df052f5..fea11d6 100644
+--- a/plugins/coding/session-area.tsx
++++ b/plugins/coding/session-area.tsx
+@@ -17,8 +17,8 @@
+ // shows (`Pane.keepMounted`); a thing's from its first drawing on: its view tells the area once the order picked it.
+ 
+ import { Skeleton } from "@earendil-works/elanor-react";
+-import type { SessionId, ThingId } from "@earendil-works/pi-roam/v1";
+-import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
++import { checkValue, type SessionId, type ThingId } from "@earendil-works/pi-roam/v1";
++import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+ import {
+ 	AddThing,
+ 	ErrorLine,
+@@ -29,6 +29,7 @@ import {
+ 	type Target,
+ 	useLocate,
+ 	useMessages,
++	useRegistry,
+ 	useMessageText,
+ 	useWorkspace,
+ } from "@earendil-works/pi-roam/v1/web";
+@@ -40,6 +41,8 @@ import {
+ 	PaneLayout,
+ 	usePaneShown,
+ } from "@earendil-works/pi-roam/v1/web/layout";
++import { SubagentPane } from "@earendil-works/pi-roam/v1/web/subagents";
++import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
+ import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { AddViewButton, addable, hasAddChoices } from "./add-view.tsx";
+ import { TRANSCRIPT, viewEntries } from "./area-grid.ts";
+@@ -144,18 +147,47 @@ export const SessionArea = memo(function SessionArea({
+ 	const [adding, setAdding] = useState<{ readonly group: PaneGroupId | undefined }>();
+ 	const make = useMemo(() => (mayMake ? () => setAdding({ group: undefined }) : undefined), [mayMake]);
+ 	const tabs = useSessionTabsOf(panes, grid.tree, focused, kinds, offered, unopened, act, make, area);
++	const parts = useRegistry(SessionParts);
++	// The active tab may be a subagent (or not a conversation at all), even in a group beside Chat.
++	const actionsFor = useCallback(
++		(pane: PaneId | undefined) => {
++			let key = conversation;
++			if (pane !== TRANSCRIPT) {
++				const view = views.find((entry) => entry.pane === pane)?.view;
++				if (view?.kind !== "part" || view.part !== SubagentPane.part) return null;
++				const [candidate] = view.piece;
++				if (candidate === undefined || checkValue(ConversationKey, candidate) !== undefined) return null;
++				key = candidate as ConversationKey;
++			}
++			const actions = parts?.filter((part) => part.slot === "transcript");
++			if (key === undefined || !actions?.length) return null;
++			const current = key;
++			return actions.map(({ part, component: Action }) => (
++				<Action key={part} session={session} conversation={current} />
++			));
++		},
++		[parts, views, session, conversation],
++	);
++	const canAdd = hasAddChoices(tabs);
+ 	const groupEnd = useCallback(
+-		(group: PaneGroupId) => (
+-			<AddViewButton
+-				entries={tabs.entries}
+-				group={group}
+-				make={tabs.make}
+-				onAdd={act.add}
+-				onMake={(at) => setAdding({ group: at })}
+-				things={tabs.things}
+-			/>
+-		),
+-		[tabs.entries, tabs.things, tabs.make, act],
++		(group: PaneGroupId, active: PaneId | undefined) => {
++			const actions = actionsFor(active);
++			if (!canAdd) return actions;
++			return (
++				<>
++					<AddViewButton
++						entries={tabs.entries}
++						group={group}
++						make={tabs.make}
++						onAdd={act.add}
++						onMake={(at) => setAdding({ group: at })}
++						things={tabs.things}
++					/>
++					{actions}
++				</>
++			);
++		},
++		[actionsFor, canAdd, tabs.entries, tabs.things, tabs.make, act],
+ 	);
+ 	return (
+ 		<SessionTabsProvider value={tabs}>
+@@ -176,12 +208,12 @@ export const SessionArea = memo(function SessionArea({
+ 					);
+ 				})}
+ 				{moves.narrow ? (
+-					<SessionStrip panes={panes} tabs={tabs} />
++					<SessionStrip actions={actionsFor(tabs.shown)} panes={panes} tabs={tabs} />
+ 				) : (
+ 					<PaneLayout
+ 						extendIntoTitleBar={extendIntoTitleBar}
+ 						focused={focused}
+-						groupEnd={hasAddChoices(tabs) ? groupEnd : undefined}
++						groupEnd={groupEnd}
+ 						onChange={act.arrange}
+ 						onClose={act.close}
+ 						onFocus={act.focus}
+diff --git a/plugins/coding/session-frame.tsx b/plugins/coding/session-frame.tsx
+index d389285..4ee3c2b 100644
+--- a/plugins/coding/session-frame.tsx
++++ b/plugins/coding/session-frame.tsx
+@@ -277,6 +277,7 @@ const FrameBody = memo(function FrameBody({
+ 						</Notice.Root>
+ 					)}
+ 					<Transcript
++						actionsInTabBar
+ 						conversation={main}
+ 						onPickModel={writes ? pickModel : undefined}
+ 						onQuote={writes ? quote : undefined}
+diff --git a/plugins/coding/session-strip-view.tsx b/plugins/coding/session-strip-view.tsx
+index 50057c0..c9a1f97 100644
+--- a/plugins/coding/session-strip-view.tsx
++++ b/plugins/coding/session-strip-view.tsx
+@@ -7,7 +7,7 @@
+ import { IconButton, Tabs } from "@earendil-works/elanor-react";
+ import { CloseIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+ import { type PaneId, PaneTabMenu } from "@earendil-works/pi-roam/v1/web/layout";
+-import { useLayoutEffect, useRef } from "react";
++import { type ReactNode, useLayoutEffect, useRef } from "react";
+ import { hasAddChoices } from "./add-view.tsx";
+ import styles from "./coding.module.css";
+ import { messages } from "./messages.ts";
+@@ -15,12 +15,12 @@ import type { SessionTab, SessionTabs } from "./session-tabs.ts";
+ import { StripPicker } from "./strip-picker.tsx";
+ 
+ /** The strip over `tabs` (see the file's head): drawn while there is a view besides the transcript or one to add. */
+-export function SessionStripViewImpl({ tabs }: { readonly tabs: SessionTabs }) {
++export function SessionStripViewImpl({ actions, tabs }: { readonly actions?: ReactNode; readonly tabs: SessionTabs }) {
+ 	const { t } = useMessages(messages);
+ 	const [chat, ...views] = tabs.views;
+ 	const row = useTabScroll(views, tabs.shown, chat?.pane);
+ 	const canAdd = hasAddChoices(tabs);
+-	if (chat === undefined || (views.length === 0 && !canAdd)) return null;
++	if (chat === undefined || (views.length === 0 && !canAdd && actions == null)) return null;
+ 	const tab = (view: SessionTab) => (
+ 		<span
+ 			className={styles.stripTab}
+@@ -75,6 +75,7 @@ export function SessionStripViewImpl({ tabs }: { readonly tabs: SessionTabs }) {
+ 			{canAdd ? (
+ 				<StripPicker entries={tabs.entries} make={tabs.make} things={tabs.things} onAdd={tabs.open} />
+ 			) : null}
++			{actions}
+ 			<PaneTabMenu
+ 				tabs={tabs.views}
+ 				shown={tabs.shown}
+diff --git a/plugins/coding/session-strip.tsx b/plugins/coding/session-strip.tsx
+index 674d0fc..a590a69 100644
+--- a/plugins/coding/session-strip.tsx
++++ b/plugins/coding/session-strip.tsx
+@@ -5,18 +5,23 @@
+ 
+ import { Tabs } from "@earendil-works/elanor-react";
+ import { type Pane, PaneShown } from "@earendil-works/pi-roam/v1/web/layout";
++import type { ReactNode } from "react";
+ import { TRANSCRIPT } from "./area-grid.ts";
+ import styles from "./coding.module.css";
+ import { SessionStripView } from "./contract.web.ts";
+ import type { SessionTabs } from "./session-tabs.ts";
+ 
+ /** The strip over `tabs`, then the shown one of `panes` (the transcript's and the views' the area draws), in tab order. */
+-export function SessionStrip({ panes, tabs }: { readonly panes: readonly Pane[]; readonly tabs: SessionTabs }) {
++export function SessionStrip({
++	actions,
++	panes,
++	tabs,
++}: { readonly actions: ReactNode; readonly panes: readonly Pane[]; readonly tabs: SessionTabs }) {
+ 	const { shown } = tabs;
+ 	const byId = new Map(panes.map((pane) => [pane.pane, pane]));
+ 	return (
+ 		<Tabs.Root className={styles.stripForm} data-coding-strip-form="" value={shown}>
+-			<SessionStripView tabs={tabs} />
++			<SessionStripView actions={actions} tabs={tabs} />
+ 			{tabs.views.map(({ pane: id }) => {
+ 				// Every tab is one of the panes: the model is made of them.
+ 				const pane = byId.get(id)!;
+diff --git a/plugins/layout/contract.web.ts b/plugins/layout/contract.web.ts
+index 015cd08..0ff00b6 100644
+--- a/plugins/layout/contract.web.ts
++++ b/plugins/layout/contract.web.ts
+@@ -116,9 +116,10 @@ export type PaneLayoutProps = {
+ 	readonly onExternalDrop?: (at: PaneDropAt, drop: PaneDrop) => void;
+ 	/**
+ 	 * What the host shows after group `paneGroup`'s tabs, before the band's ⋯ (a "+" adding a view to that
+-	 * group); on a phone the shown pane's group's, after the chips. Left out, or `null` for a group: nothing.
++	 * group, or actions for its `active` pane); on a phone the shown pane's group's, after the chips.
++	 * Left out, or `null` for a group: nothing.
+ 	 */
+-	readonly groupEnd?: (paneGroup: PaneGroupId) => ReactNode;
++	readonly groupEnd?: (paneGroup: PaneGroupId, active: PaneId | undefined) => ReactNode;
+ 	/**
+ 	 * Ask to draw the top tab bands in the window's title bar. Only the page's top layout sets this, and only
+ 	 * when its app requests `extendIntoTitleBar: true` in `appView`. Without a shared row (`useTitleRow`,
+diff --git a/plugins/layout/pane-chips.tsx b/plugins/layout/pane-chips.tsx
+index 0b66bd2..ba3e6d6 100644
+--- a/plugins/layout/pane-chips.tsx
++++ b/plugins/layout/pane-chips.tsx
+@@ -76,7 +76,7 @@ export function PaneChips(props: PaneLayoutProps & { readonly root: RefObject<HT
+ 		if (neighbour !== undefined) go(neighbour.pane);
+ 	});
+ 	const group = shownPane === undefined ? undefined : groupOf(props.tree, shownPane)?.paneGroup;
+-	const end = group === undefined ? undefined : props.groupEnd?.(group);
++	const end = group === undefined ? undefined : props.groupEnd?.(group, shownPane);
+ 	return (
+ 		<div className={styles.form}>
+ 			<div className={styles.row}>
+diff --git a/plugins/layout/pane-splits.tsx b/plugins/layout/pane-splits.tsx
+index a5ee274..126aaa8 100644
+--- a/plugins/layout/pane-splits.tsx
++++ b/plugins/layout/pane-splits.tsx
+@@ -766,7 +766,7 @@ function GroupView(props: { readonly group: PaneGroup; readonly shared: Shared;
+ 			ref={section}
+ 		>
+ 			<PaneBand
+-				end={shared.props.groupEnd?.(group.paneGroup)}
++				end={shared.props.groupEnd?.(group.paneGroup, activePane)}
+ 				inUse={activePane}
+ 				focused={focused}
+ 				group={group}
+diff --git a/plugins/layout/tab-bar.module.css b/plugins/layout/tab-bar.module.css
+index 1823359..33763c9 100644
+--- a/plugins/layout/tab-bar.module.css
++++ b/plugins/layout/tab-bar.module.css
+@@ -291,6 +291,7 @@
+ 
+ /* The host's end right after the tabs; ⋯ pushed to the band's end. */
+ .end {
++	--app-region: no-drag;
+ 	align-items: center;
+ 	align-self: center;
+ 	display: flex;
+diff --git a/plugins/search/README.md b/plugins/search/README.md
+index 8a745fa..4c723c0 100644
+--- a/plugins/search/README.md
++++ b/plugins/search/README.md
+@@ -27,6 +27,10 @@ Open Search in the coding app or press Cmd+K. Type to find sessions by title.
+ Choose **Search messages for “…”** to search indexed text across the sessions you can read.
+ A message result names its session and the session's place, and opens the transcript at that message.
+ 
++Choose the magnifying glass (**Find in conversation**) in the transcript’s tab bar to search indexed user and
++assistant messages in that conversation only, including older messages not yet loaded in the transcript. Select a
++result to jump to the exact message. If a conversation was forked, inherited messages are searchable in the original conversation.
++
+ ## Rules
+ 
+ - A person sees a match only in a session where they have Read; access and the session's name and path are read anew
+diff --git a/plugins/search/contract.ts b/plugins/search/contract.ts
+index 4557a92..896f196 100644
+--- a/plugins/search/contract.ts
++++ b/plugins/search/contract.ts
+@@ -52,9 +52,18 @@ const SearchHit = obj({ ...MatchFields, place: SearchPlace });
+ /** A result addresses the exact committed transcript entry. */
+ export type SearchHit = Static<typeof SearchHit>;
+ 
+-const SearchQuery = obj({ query: str({ max: QUERY_MAX }), limit: int({ min: 1, max: 100 }) });
++const SearchScope = obj({ session: SessionId, conversation: ConversationKey });
+ 
+-/** The search terms and maximum number of accessible matches to return. */
++/** Restrict message results to one conversation of a readable session. */
++export type SearchScope = Static<typeof SearchScope>;
++
++const SearchQuery = obj({
++	query: str({ max: QUERY_MAX }),
++	limit: int({ min: 1, max: 100 }),
++	within: opt(SearchScope),
++});
++
++/** The search terms, maximum number of accessible matches, and optional conversation to search. */
+ export type SearchQuery = Static<typeof SearchQuery>;
+ 
+ /** Searches message text only, as the person holding this object, without reaching a worker. */
+diff --git a/plugins/search/database.ts b/plugins/search/database.ts
+index ec0539a..108d5b2 100644
+--- a/plugins/search/database.ts
++++ b/plugins/search/database.ts
+@@ -113,13 +113,24 @@ export class SearchDatabase {
+ 		return rows.map(({ session }) => session as SessionId);
+ 	}
+ 
+-	/** Ranks the current matches in authorized sessions, so a denied hit never takes a spot in the result. */
+-	visibleMatches({ query, sessions, limit }: VisibleMatchQuery): Candidate[] {
++	/** Filters by authorized sessions and the selected conversation before limiting the results. */
++	visibleMatches({ query, sessions, limit, conversation }: VisibleMatchQuery): Candidate[] {
+ 		const match = messageMatch(query);
+ 		if (match === undefined || sessions.length === 0) return [];
+-		const rows = this.#database
+-			.prepare(candidateQuery("AND m.session IN (SELECT value FROM json_each(?))", "LIMIT ?"))
+-			.all({ marker: randomUUID() }, match, JSON.stringify(sessions), limit);
++		const marker = randomUUID();
++		const rows =
++			conversation === undefined
++				? this.#database
++						.prepare(candidateQuery("AND m.session IN (SELECT value FROM json_each(?))", "LIMIT ?"))
++						.all({ marker }, match, JSON.stringify(sessions), limit)
++				: this.#database
++						.prepare(
++							candidateQuery(
++								"AND m.session IN (SELECT value FROM json_each(?)) AND m.conversation = ?",
++								"LIMIT ?",
++							),
++						)
++						.all({ marker }, match, JSON.stringify(sessions), conversation, limit);
+ 		// As in matches(), all columns come from the strict schema plus SQLite's snippet.
+ 		return rows as unknown as Candidate[];
+ 	}
+diff --git a/plugins/search/message-results.tsx b/plugins/search/message-results.tsx
+index 82bd1e1..370388f 100644
+--- a/plugins/search/message-results.tsx
++++ b/plugins/search/message-results.tsx
+@@ -6,18 +6,18 @@ import { ChatBubbleIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+ import { CommandResultContent, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
+ import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
+ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+-import type { SearchHit } from "./contract.ts";
++import type { SearchHit, SearchScope } from "./contract.ts";
+ import { messageTerms, TOKEN } from "./message-query.ts";
+ import { useMessageSearch } from "./message-search.ts";
+ import { messages } from "./messages.ts";
+ 
+ /** The query stays editable in the command menu's field. Message hits link to their exact transcript entry. */
+-export function MessageResults() {
++export function MessageResults({ within }: { readonly within?: SearchScope } = {}) {
+ 	const { t } = useMessages(messages);
+ 	const input = useCommandMenuQuery().trim();
+ 	const tooLong = input.length > QUERY_MAX;
+ 	const query = tooLong ? "" : input;
+-	const { matches, retry } = useMessageSearch(query);
++	const { matches, retry } = useMessageSearch(query, within);
+ 	const phrases = useMemo(
+ 		() =>
+ 			messageTerms(query)
+@@ -41,7 +41,7 @@ export function MessageResults() {
+ 				{tooLong
+ 					? t("messageTooLong", QUERY_MAX)
+ 					: matches.kind === "idle"
+-						? t("messageSearchIdle")
++						? t(within === undefined ? "messageSearchIdle" : "conversationSearchIdle")
+ 						: matches.kind === "loading"
+ 							? t("searching")
+ 							: t("messageSearchEmpty")}
+@@ -51,7 +51,12 @@ export function MessageResults() {
+ 		<>
+ 			<SearchDialog.Status>{t("searchMatches", matches.hits.length)}</SearchDialog.Status>
+ 			{matches.hits.map((hit) => (
+-				<MessageResult key={`${hit.session}/${hit.conversation}/${hit.entry}`} hit={hit} phrases={phrases} />
++				<MessageResult
++					key={`${hit.session}/${hit.conversation}/${hit.entry}`}
++					hit={hit}
++					phrases={phrases}
++					scoped={within !== undefined}
++				/>
+ 			))}
+ 		</>
+ 	);
+@@ -59,13 +64,25 @@ export function MessageResults() {
+ 
+ type QueryPhrases = readonly (readonly string[])[];
+ 
+-function MessageResult({ hit, phrases }: { readonly hit: SearchHit; readonly phrases: QueryPhrases }) {
++function MessageResult({
++	hit,
++	phrases,
++	scoped,
++}: {
++	readonly hit: SearchHit;
++	readonly phrases: QueryPhrases;
++	readonly scoped: boolean;
++}) {
+ 	const { t } = useMessages(messages);
+-	const title = hit.place.title || t("sessionName");
+-	const path = hit.place.path
+-		.filter((place) => place.kind !== Pi.name && place.name)
+-		.map((place) => place.name)
+-		.join(" / ");
++	const title = scoped
++		? t(hit.role === "user" ? "userMessage" : "assistantMessage")
++		: hit.place.title || t("sessionName");
++	const path = scoped
++		? ""
++		: hit.place.path
++				.filter((place) => place.kind !== Pi.name && place.name)
++				.map((place) => place.name)
++				.join(" / ");
+ 	const context = path ? ` · ${path}` : "";
+ 	return (
+ 		<TranscriptEntryLink session={hit.session} conversation={hit.conversation} entry={hit.entry}>
+diff --git a/plugins/search/message-search.ts b/plugins/search/message-search.ts
+index c11c2fe..f329ed7 100644
+--- a/plugins/search/message-search.ts
++++ b/plugins/search/message-search.ts
+@@ -3,7 +3,7 @@
+ import { withAbortSignal } from "@earendil-works/pi-roam/v1";
+ import { useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
+ import { useEffect, useEffectEvent, useMemo, useState } from "react";
+-import { type SearchHit, SessionSearch } from "./contract.ts";
++import { type SearchHit, type SearchScope, SessionSearch } from "./contract.ts";
+ 
+ const PARAMS = {};
+ const NO_READ = [] as const;
+@@ -15,16 +15,22 @@ type Matches =
+ 	| { readonly kind: "ready"; readonly hits: readonly SearchHit[] };
+ 
+ /** Search a nonblank query. Clearing the query or changing its hold clears any published matches. */
+-export function useMessageSearch(query: string): { readonly matches: Matches; readonly retry: () => void } {
++export function useMessageSearch(
++	query: string,
++	within?: SearchScope,
++): { readonly matches: Matches; readonly retry: () => void } {
+ 	const [attempt, setAttempt] = useState(0);
+ 	const [releaseHold, setReleaseHold] = useState(false);
+ 	const hold = useHeld(SessionSearch, query === "" || releaseHold ? undefined : PARAMS, NO_READ);
+ 	const held = hold.kind === "ready" ? hold.held : undefined;
+ 	const search = held?.plain.search;
+-	const request = useMemo(
+-		() => (query === "" || search === undefined ? undefined : { query, search, attempt }),
+-		[query, search, attempt],
+-	);
++	const session = within?.session;
++	const conversation = within?.conversation;
++	const request = useMemo(() => {
++		if (query === "" || search === undefined) return undefined;
++		const within = session === undefined || conversation === undefined ? undefined : { session, conversation };
++		return { query, search, within, attempt };
++	}, [query, search, session, conversation, attempt]);
+ 	const { overlap } = useAction(held);
+ 	const run = useEffectEvent(overlap);
+ 	const [result, setResult] = useState<{ readonly request: NonNullable<typeof request>; readonly matches: Matches }>();
+@@ -37,7 +43,10 @@ export function useMessageSearch(query: string): { readonly matches: Matches; re
+ 		const abort = new AbortController();
+ 		const timer = setTimeout(() => {
+ 			void run((ctx) =>
+-				request.search({ query: request.query, limit: LIMIT }, withAbortSignal(abort.signal, ctx)),
++				request.search(
++					{ query: request.query, limit: LIMIT, within: request.within },
++					withAbortSignal(abort.signal, ctx),
++				),
+ 			).then((answer) => {
+ 				if (abort.signal.aborted) return;
+ 				setResult({
+diff --git a/plugins/search/messages.ts b/plugins/search/messages.ts
+index afb9b1e..c3c1da4 100644
+--- a/plugins/search/messages.ts
++++ b/plugins/search/messages.ts
+@@ -8,6 +8,10 @@ export const messages = searchPlugin.messages({
+ 		searchMessages: "Search messages…",
+ 		searchMessagesFor: (query: string) => `Search messages for “${query}”`,
+ 		messagePlaceholder: "Enter a word or phrase…",
++		findInConversation: "Find in conversation",
++		conversationSearchIdle: "Search messages in this conversation",
++		userMessage: "User message",
++		assistantMessage: "Assistant message",
+ 		messageSearchIdle: "Search messages in all sessions",
+ 		messageTooLong: (limit: number) => `Enter up to ${limit} characters.`,
+ 		searching: "Searching…",
+diff --git a/plugins/search/own.server.ts b/plugins/search/own.server.ts
+index dcaf9f6..ab7fbdc 100644
+--- a/plugins/search/own.server.ts
++++ b/plugins/search/own.server.ts
+@@ -1,6 +1,6 @@
+ // The server-local index contract. Raw candidates are never served to a person or a worker.
+ 
+-import { arr, int, method, obj, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
++import { arr, int, method, obj, opt, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+ import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+ import { HistoryMatches, HistoryQueryFields, MatchFields } from "./contract.ts";
+ import { AvailableBookmark, BatchFields, TrimFields } from "./own.ts";
+@@ -20,9 +20,14 @@ const Query = str({ max: QUERY_MAX });
+ const MatchLimit = int({ min: 1, max: 100 });
+ const MatchQuery = obj({ query: Query, offset: int({ min: 0 }), limit: MatchLimit });
+ 
+-const VisibleMatchQuery = obj({ query: Query, sessions: arr(SessionId), limit: MatchLimit });
++const VisibleMatchQuery = obj({
++	query: Query,
++	sessions: arr(SessionId),
++	limit: MatchLimit,
++	conversation: opt(ConversationKey),
++});
+ 
+-/** A bounded ranked read of sessions the caller may see. */
++/** A bounded ranked read of sessions the caller may see, optionally in one conversation. */
+ export type VisibleMatchQuery = Static<typeof VisibleMatchQuery>;
+ 
+ /** Requests a bounded page of unfiltered matches. */
+diff --git a/plugins/search/session-search.ts b/plugins/search/session-search.ts
+index 2dd84e7..3fe0369 100644
+--- a/plugins/search/session-search.ts
++++ b/plugins/search/session-search.ts
+@@ -20,7 +20,7 @@ import { SessionAccess } from "@earendil-works/pi-roam/v1/server";
+ import { type SearchHit, type SearchPlace, type SearchQuery, SessionSearch } from "./contract.ts";
+ import { SearchIndex } from "./own.server.ts";
+ 
+-/** Serves transcript search to a person; no method takes a caller or session filter from the wire. */
++/** Serves transcript search to a person; the caller comes only from the admitted principal. */
+ export function serveSessionSearch(host: FacetHost<PiRoamPrincipal>): void {
+ 	host.serve(
+ 		SessionSearch,
+@@ -41,10 +41,10 @@ const ACCESS_BATCH = 16;
+ async function search(
+ 	index: Reference<typeof SearchIndex>,
+ 	person: PersonId,
+-	{ query, limit }: SearchQuery,
++	{ query, limit, within }: SearchQuery,
+ 	ctx: Ctx<PiRoamPrincipal>,
+ ): Promise<SearchHit[]> {
+-	const candidates = await index.matchingSessions({ query }, ctx);
++	const candidates = within === undefined ? await index.matchingSessions({ query }, ctx) : [within.session];
+ 	const visible = new Set<SessionId>();
+ 	for (let at = 0; at < candidates.length; at += ACCESS_BATCH) {
+ 		ctx.abortSignal?.throwIfAborted();
+@@ -53,7 +53,15 @@ async function search(
+ 		for (const [i, allowed] of readable.entries()) if (allowed) visible.add(batch[i]!);
+ 	}
+ 	while (visible.size > 0) {
+-		const hits = await index.visibleMatches({ query, sessions: [...visible], limit }, ctx);
++		const hits = await index.visibleMatches(
++			{
++				query,
++				sessions: [...visible],
++				limit,
++				conversation: within?.conversation,
++			},
++			ctx,
++		);
+ 		// Authorization may change during the first pass. Refresh only the sessions about to be returned.
+ 		const sessions = [...new Set(hits.map(({ session }) => session))];
+ 		const current = new Map<SessionId, SearchPlace>();
+diff --git a/plugins/search/web.tsx b/plugins/search/web.tsx
+index 771b221..4735e23 100644
+--- a/plugins/search/web.tsx
++++ b/plugins/search/web.tsx
+@@ -1,15 +1,19 @@
+-// Message search is a page-level command. Only the page opened by a pick holds SessionSearch.
++// Global message search and the conversation-scoped search control both open a command menu page.
+ 
++import { IconButton } from "@earendil-works/elanor-react";
+ import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+ import {
+ 	ChatBubbleIcon,
+ 	type Command,
+ 	command,
+ 	pageHold,
++	SearchIcon,
+ 	useCommand,
+ 	useComponent,
++	useMessages,
+ } from "@earendil-works/pi-roam/v1/web";
+-import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
++import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
++import { type SessionPartProps, SessionParts, TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
+ import { MessageResults } from "./message-results.tsx";
+ import { messages } from "./messages.ts";
+ import { searchPlugin } from "./plugin.ts";
+@@ -27,9 +31,38 @@ const SearchMessages: Command = {
+ export default defineFacet((_host, self) => {
+ 	self.contribute(Translations, messages.translations);
+ 	command(self, SearchMessages);
++	self.contribute(SessionParts, [
++		{
++			slot: "transcript",
++			part: searchPlugin.id("find-in-conversation"),
++			component: FindInConversation,
++		},
++	]);
+ 	pageHold(self, function SearchCommandsHold() {
+ 		const link = useComponent(TranscriptEntryLink);
+ 		useCommand(SearchMessages, link ? () => ({ page: <MessageResults /> }) : undefined);
+ 		return null;
+ 	});
+ });
++
++/** Use the IDs of the transcript that owns this button, not the session's main conversation. */
++function FindInConversation({ session, conversation }: SessionPartProps) {
++	const { t } = useMessages(messages);
++	const open = useOpenCommandMenu();
++	const link = useComponent(TranscriptEntryLink);
++	if (open === undefined || !link) return null;
++	return (
++		<IconButton
++			aria-label={t("findInConversation")}
++			data-find-in-conversation=""
++			density="compact"
++			hierarchy="tertiary"
++			onClick={() =>
++				open({ title: t("findInConversation"), page: <MessageResults within={{ session, conversation }} /> })
++			}
++			title={t("findInConversation")}
++		>
++			<SearchIcon />
++		</IconButton>
++	);
++}
+diff --git a/plugins/subagents/subagent-pane.tsx b/plugins/subagents/subagent-pane.tsx
+index f2fa780..9e54f23 100644
+--- a/plugins/subagents/subagent-pane.tsx
++++ b/plugins/subagents/subagent-pane.tsx
+@@ -63,6 +63,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
+ 		<AttachDrop to={composer}>
+ 			<div className={styles.pane} data-subagents-pane={conversation}>
+ 				<Transcript
++					actionsInTabBar
+ 					conversation={conversation}
+ 					key={mounted}
+ 					onPickModel={writes ? pickModel : undefined}
+diff --git a/plugins/transcript/contract.web.ts b/plugins/transcript/contract.web.ts
+index d15b11d..5d35186 100644
+--- a/plugins/transcript/contract.web.ts
++++ b/plugins/transcript/contract.web.ts
+@@ -67,6 +67,8 @@ export type TranscriptProps = {
+ 	readonly revealEntry?: EntryId | undefined;
+ 	/** Where the exact entry is revealed (`main` by default); moving it to a different pane places it anew. */
+ 	readonly revealPlacement?: "main" | "side";
++	/** The host shows conversation actions in its own tab bar rather than above the rows. */
++	readonly actionsInTabBar?: true;
+ 	readonly onShown?: (answeredAt: EpochMs) => void;
+ 	readonly onQuote?: (quote: Quote) => void;
+ 	readonly onPickModel?: () => void;
+@@ -761,6 +763,7 @@ type SideHostProps = {
+  */
+ export type SessionPart =
+ 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
++	| { readonly slot: "transcript"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
+ 	| {
+ 			readonly slot: "side";
+ 			readonly part: string;
+@@ -948,6 +951,8 @@ export const StepsPane = transcriptWeb.sidePart<StepsSpot | undefined>("steps");
+  * Every plugin's session parts, in plugin order (by plugin name); a `part` contributed twice keeps the first, the
+  * second reported. Each app that shows a session picks from it as it decides: the coding app's session frame shows
+  * every header item and every side entry as a view of the session's area, those `opens: "menu"` in its "+" menu.
++ * A `transcript` item is an action for exactly the conversation being shown. Coding puts it in the tab bar;
++ * hosts that don't provide a place for the actions get them above the transcript rows.
+  */
+ export const SessionParts = transcriptPlugin.registry<readonly SessionPart[], readonly SessionPart[]>("session-parts", {
+ 	version: 1,
+diff --git a/plugins/transcript/transcript-view.tsx b/plugins/transcript/transcript-view.tsx
+index be50c2b..1a972f7 100644
+--- a/plugins/transcript/transcript-view.tsx
++++ b/plugins/transcript/transcript-view.tsx
+@@ -35,7 +35,15 @@ import { type Standalone, standaloneTools } from "./cards.ts";
+ import column from "./column.module.css";
+ import { InColumn } from "./column.tsx";
+ import { sharedRows } from "./committed-rows.ts";
+-import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSessionSide } from "./contract.web.ts";
++import {
++	type Quote,
++	type SessionPartProps,
++	SessionParts,
++	type ToolCardEntry,
++	ToolCards,
++	type TranscriptProps,
++	useSessionSide,
++} from "./contract.web.ts";
+ import { useConversationHold } from "./conversation-hold.ts";
+ import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
+ import { type Detail, DetailLevel } from "./detail.ts";
+@@ -502,6 +510,7 @@ function Conversation(
+ 									data-transcript={conversation}
+ 									onCopy={copyWithMentions}
+ 								>
++									{props.actionsInTabBar ? null : <TranscriptActions session={session} conversation={conversation} />}
+ 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
+ 									<PlainList
+ 										rows={rows}
+@@ -530,6 +539,21 @@ function Conversation(
+ 	);
+ }
+ 
++/** Keep actions beside the conversation whose rows they work on, including side transcripts. */
++function TranscriptActions(props: SessionPartProps) {
++	const parts = useRegistry(SessionParts)?.filter((part) => part.slot === "transcript");
++	if (parts === undefined || parts.length === 0) return null;
++	return (
++		<InColumn>
++			<div className={styles.actions}>
++				{parts.map(({ part, component: Action }) => (
++					<Action key={part} {...props} />
++				))}
++			</div>
++		</InColumn>
++	);
++}
++
+ /**
+  * Tells each card with `arrived` of its calls that end while this transcript is shown (`Arrivals`), with the session
+  * area around it, read when a call ends.
+diff --git a/plugins/transcript/transcript.module.css b/plugins/transcript/transcript.module.css
+index 794bbf2..1e18e92 100644
+--- a/plugins/transcript/transcript.module.css
++++ b/plugins/transcript/transcript.module.css
+@@ -10,6 +10,13 @@
+ 	min-block-size: 0;
+ }
+ 
++.actions {
++	display: flex;
++	justify-content: flex-end;
++	flex-wrap: wrap;
++	gap: var(--semantic-dimension-space-flow-small);
++}
++
+ .loading,
+ .denied,
+ .failed {

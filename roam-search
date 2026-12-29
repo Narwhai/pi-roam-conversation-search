@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Apply/revert the patch without starting, stopping, or otherwise changing the running Pi.
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+launcher=$(realpath "$(command -v pi-roam)")
+release=$(dirname -- "$(dirname -- "$launcher")")
+package=${PI_ROAM_PACKAGE:-"$release/node_modules/@earendil-works/pi-roam"}
+node=${PI_ROAM_NODE:-"$release/node/bin/node"}
+[[ -x "$node" ]] || node=node
+patch=$repo/conversation-search.patch
+mode=${1:-status}
+
+# A later release should be tested, not silently edited. The hashes/context also guard a modified installation.
+build=$("$node" -p 'require(process.argv[1]).build' "$package/build.json")
+if [[ "$build" != 202612251826 ]]; then
+	echo "Expected Pi Roam build 202612251826, found $build at $package." >&2
+	exit 1
+fi
+
+apply() { git -C "$1" apply --whitespace=nowarn "${@:2}" "$patch"; }
+case "$mode" in
+	status)
+		if apply "$package" --reverse --check 2>/dev/null; then
+			echo 'Conversation search patch is on disk. A server start after staging is required to load it.'
+		elif apply "$package" --check 2>/dev/null; then
+			echo 'Conversation search patch is not on disk.'
+		else
+			echo 'Installed files do not match either the original or patched release.' >&2
+			exit 1
+		fi
+		;;
+	stage)
+		if ! apply "$package" --reverse --check 2>/dev/null; then
+			apply "$package" --check
+			apply "$package"
+		fi
+		echo 'Staged on disk. Restart Pi Roam when ready; no server was restarted.'
+		;;
+	undo)
+		apply "$package" --reverse --check
+		apply "$package" --reverse
+		echo 'Restored the original files. Restart Pi Roam when ready if the patch was loaded.'
+		;;
+	test)
+		work=$(mktemp -d)
+		trap 'rm -rf -- "$work"' EXIT
+		cp -R "$package/plugins" "$work/plugins"
+		ln -s "$(dirname -- "$(dirname -- "$package")")" "$work/node_modules"
+		if ! apply "$work" --reverse --check 2>/dev/null; then
+			apply "$work" --check
+			apply "$work"
+		fi
+		cp "$repo/test/conversation-search.test.ts" "$work/"
+		cd "$work"
+		PI_ROAM_BROWSER_TESTS=${PI_ROAM_BROWSER_TESTS:-1} "$node" --disable-warning=ExperimentalWarning \
+			--import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=60000 conversation-search.test.ts
+		;;
+	*)
+		echo "Usage: $0 {status|stage|undo|test}" >&2
+		exit 2
+		;;
+esac
